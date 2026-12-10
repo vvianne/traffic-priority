@@ -12,18 +12,18 @@ if [[ "${1:-}" == "analyze" ]]; then
     exec python3 /app/scripts/analyze_results.py "$@"
 fi
 
-echo "Starting Ryu controller on 0.0.0.0:6653..."
-ryu-manager --ofp-tcp-listen 6653 /app/priority_ryu_controller.py &
-RYU_PID=$!
+echo "Starting os-ken controller on 0.0.0.0:6653..."
+python3 /app/osken_manager.py --ofp-tcp-listen-port=6653 priority_ryu_controller &
+CONTROLLER_PID=$!
 
 cleanup() {
-    kill "${RYU_PID}" 2>/dev/null || true
-    wait "${RYU_PID}" 2>/dev/null || true
+    kill "${CONTROLLER_PID}" 2>/dev/null || true
+    wait "${CONTROLLER_PID}" 2>/dev/null || true
 }
 
 trap cleanup EXIT INT TERM
 
-echo "Ryu PID=${RYU_PID}"
+echo "Controller PID=${CONTROLLER_PID}"
 
 TOPOLOGY_ARGS=()
 case "${QOS_ENABLED:-0}" in

@@ -1,13 +1,13 @@
-"""Ryu controller for contextual forwarding and traffic classification."""
+"""os-ken controller for contextual forwarding and traffic classification."""
 
 import os
 
-from ryu.base import app_manager
-from ryu.controller import ofp_event
-from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER
-from ryu.controller.handler import set_ev_cls
-from ryu.lib.packet import ether_types, ethernet, ipv4, packet, tcp, udp
-from ryu.ofproto import ofproto_v1_3
+from os_ken.base import app_manager
+from os_ken.controller import ofp_event
+from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER
+from os_ken.controller.handler import set_ev_cls
+from os_ken.lib.packet import ether_types, ethernet, ipv4, packet, tcp, udp
+from os_ken.ofproto import ofproto_v1_3
 
 from openflow_utils import has_usable_buffer_id
 from policy_config import load_config
@@ -24,7 +24,7 @@ def environment_flag(name, default=False):
     return value.lower() in {"1", "true", "yes", "on"}
 
 
-class PriorityApp(app_manager.RyuApp):
+class PriorityApp(app_manager.OSKenApp):
     OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]
 
     def __init__(self, *args, **kwargs):

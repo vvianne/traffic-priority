@@ -30,7 +30,7 @@ class IperfCsvMeasurement:
         return self.bits_per_second / 1_000_000
 
 
-def _parse_iperf_csv_line(line):
+def _parse_iperf_csv_line(line, allow_empty_udp=False):
     fields = next(csv.reader([line]))
     if len(fields) < 9:
         return None
@@ -74,10 +74,13 @@ def _parse_iperf_csv_line(line):
         ):
             return None
         if measurement.total_datagrams <= 0:
-            return None
-        expected_loss = 100 * measurement.lost_datagrams / measurement.total_datagrams
-        if abs(expected_loss - measurement.loss_pct) > 0.11:
-            return None
+            # A per-second report may carry no datagrams, e.g. a starved class.
+            if not (allow_empty_udp and measurement.total_datagrams == 0):
+                return None
+        else:
+            expected_loss = 100 * measurement.lost_datagrams / measurement.total_datagrams
+            if abs(expected_loss - measurement.loss_pct) > 0.11:
+                return None
     if (
         not measurement.timestamp
         or not measurement.endpoint_a_address
@@ -126,6 +129,13 @@ def parse_iperf_csv_measurement(
         )
 
     measurement = measurements[0]
+    _validate_endpoints(measurement, expected_addresses,
+                        expected_server_address, expected_server_port)
+    return _check_window(measurement, expected_duration_s)
+
+
+def _validate_endpoints(measurement, expected_addresses,
+                        expected_server_address, expected_server_port):
     if expected_addresses is not None:
         actual_addresses = {
             measurement.endpoint_a_address,
@@ -145,6 +155,9 @@ def parse_iperf_csv_measurement(
             raise ValueError(
                 "Iperf measurement does not contain the expected receiver endpoint"
             )
+
+
+def _check_window(measurement, expected_duration_s):
     if expected_duration_s is not None:
         tolerance = max(1.0, expected_duration_s * 0.2)
         measured_duration = (
@@ -157,6 +170,89 @@ def parse_iperf_csv_measurement(
                 "Iperf measurement interval does not match the configured window"
             )
     return measurement
+
+
+WINDOW_EPSILON_S = 0.05
+
+
+def parse_iperf_csv_window(
+    output,
+    window_s,
+    expected_addresses=None,
+    expected_server_address=None,
+    expected_server_port=None,
+    protocol="tcp",
+    role="receiver",
+):
+    """Sum iperf 2 per-second (-i 1) reports over the fixed window [0, window_s].
+
+    iperf >= 2.1 extends the final summary until the bottleneck queue drains, so
+    classes end at different times. Summing whole one-second reports gives every
+    class, sender, and receiver the same measurement window.
+    """
+    if window_s < 1:
+        raise ValueError("Measurement window must be at least one second")
+    intervals = {}
+    for line in output.splitlines():
+        measurement = _parse_iperf_csv_line(line, allow_empty_udp=True)
+        if measurement is None:
+            continue
+        span = (measurement.interval_start_s, measurement.interval_end_s)
+        # One-second reports only; the summary and a final partial drain report are longer.
+        if span[1] - span[0] > 1 + WINDOW_EPSILON_S or span[1] > window_s + WINDOW_EPSILON_S:
+            continue
+        intervals.setdefault(span, measurement)  # a 1 s window repeats its report as the summary
+    if protocol == "udp" and role == "receiver" and any(
+        item.jitter_ms is None for item in intervals.values()
+    ):
+        raise ValueError("UDP receiver reports lack jitter and loss fields")
+    ordered = [intervals[span] for span in sorted(intervals)]
+    position = 0.0
+    for item in ordered:
+        if abs(item.interval_start_s - position) > WINDOW_EPSILON_S:
+            break
+        position = item.interval_end_s
+    if not ordered or abs(position - window_s) > WINDOW_EPSILON_S:
+        raise ValueError(
+            f"Per-second iperf reports do not cover the 0-{window_s:g} s window"
+        )
+    first = ordered[0]
+    endpoints = {
+        (item.endpoint_a_address, item.endpoint_a_port, item.endpoint_b_address, item.endpoint_b_port)
+        for item in ordered
+    }
+    if len(endpoints) != 1:
+        raise ValueError("Per-second iperf reports come from more than one connection")
+    _validate_endpoints(first, expected_addresses,
+                        expected_server_address, expected_server_port)
+    transferred = sum(item.transferred_bytes for item in ordered)
+    udp_fields = {}
+    if protocol == "udp" and role == "receiver":
+        lost = sum(item.lost_datagrams for item in ordered)
+        total = sum(item.total_datagrams for item in ordered)
+        if total == 0:
+            raise ValueError("No UDP datagrams were received in the measurement window")
+        received = [item.jitter_ms for item in ordered if item.total_datagrams > 0]
+        udp_fields = {
+            # shortcut: mean of iperf's per-second running jitter, not a pooled RFC 3550 value.
+            "jitter_ms": sum(received) / len(received),
+            "lost_datagrams": lost,
+            "total_datagrams": total,
+            "loss_pct": 100 * lost / total,
+        }
+    return IperfCsvMeasurement(
+        timestamp=first.timestamp,
+        endpoint_a_address=first.endpoint_a_address,
+        endpoint_a_port=first.endpoint_a_port,
+        endpoint_b_address=first.endpoint_b_address,
+        endpoint_b_port=first.endpoint_b_port,
+        stream_id=first.stream_id,
+        interval_start_s=0.0,
+        interval_end_s=float(window_s),
+        transferred_bytes=transferred,
+        bits_per_second=transferred * 8 / window_s,
+        **udp_fields,
+    )
 
 
 def parse_iperf_csv(output):

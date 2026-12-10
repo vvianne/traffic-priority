@@ -37,6 +37,21 @@ class OvsQoSTests(unittest.TestCase):
             verify_kernel('[{"kind":"htb","root":true}]', classes,
                           5000000, {0: (1000000, 5000000)})
 
+    def test_kernel_rates_from_text_class_output(self):
+        # Real `tc -j class show` output from iproute2 ss200127, which has no HTB class JSON.
+        classes = (
+            "class htb 1:fffe root rate 5Mbit ceil 5Mbit burst 1600b cburst 1600b \n"
+            "class htb 1:1 parent 1:fffe prio 0 rate 1Mbit ceil 5Mbit burst 1600b cburst 1600b \n"
+            "class htb 1:2 parent 1:fffe prio 0 rate 3Mbit ceil 5Mbit burst 1599b cburst 1600b \n"
+        )
+        verify_kernel('[{"kind":"htb","root":true}]', classes, 5000000,
+                      {0: (1000000, 5000000), 1: (3000000, 5000000)})
+        with self.assertRaisesRegex(RuntimeError, "queue rates"):
+            verify_kernel('[{"kind":"htb","root":true}]', classes, 5000000,
+                          {1: (1500000, 5000000)})
+        with self.assertRaisesRegex(RuntimeError, "Unparseable"):
+            verify_kernel('[{"kind":"htb","root":true}]', "garbage", 5000000, {})
+
     @patch("ovs_qos.scalar", side_effect=["foreign-qos", "another-project"])
     @patch("ovs_qos.ovs", return_value="s1-eth3")
     def test_cleanup_refuses_foreign_policy(self, ovs, scalar):

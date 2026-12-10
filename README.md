@@ -1,6 +1,6 @@
-# Traffic Prioritization with Ryu and Mininet
+# Traffic Prioritization with os-ken and Mininet
 
-TrafficPriority is an SDN testbed built with Ryu, OpenFlow 1.3, Open vSwitch, and Mininet. Two traffic sources share one 5 Mbps inter-switch bottleneck on their path to a receiver.
+TrafficPriority is an SDN testbed built with os-ken (the maintained Ryu fork), OpenFlow 1.3, Open vSwitch, and Mininet. Two traffic sources share one 5 Mbps inter-switch bottleneck on their path to a receiver.
 
 > **Current status:** the shared-bottleneck topology, contextual TCP/5001 and TCP/5002 classification, optional Open vSwitch HTB queue policy, configurable A/B experiment runner, and distinct sender, receiver, and egress measurements are implemented. The included 18-run dataset predates receiver-side capture and remains labelled as v2 evidence.
 
@@ -22,7 +22,7 @@ Both switches:
 
 - use OpenFlow 1.3;
 - run in secure fail mode; and
-- must connect to the Ryu controller at `127.0.0.1:6653` before the CLI opens.
+- must connect to the os-ken controller at `127.0.0.1:6653` before the CLI opens.
 
 Startup does not run `pingAll()` or generate other test traffic. This leaves only the table-miss rules in place so first-packet behavior can be inspected deliberately.
 
@@ -32,7 +32,7 @@ Startup does not run `pingAll()` or generate other test traffic. This leaves onl
 h1 or h2 application
   -> source access link
   -> s1 OpenFlow lookup
-  -> Ryu PacketIn for a new directed flow
+  -> os-ken PacketIn for a new directed flow
   -> TCP destination-port classification
   -> queue 1 (TCP/5001) or queue 0 (TCP/5002/fallback)
   -> s1-eth3, the 5 Mbps controlled egress
@@ -61,7 +61,21 @@ The published v2 evidence was captured with:
 | Open vSwitch | `2.13.8` |
 | iperf | `2.0.13` |
 
-PyPI dependencies, including transitive packages, are pinned in [requirements.txt](requirements.txt). The Ubuntu 20.04 base image is pinned by digest, while `apt` packages resolve from the Ubuntu repositories available at build time. Other hosts and kernels may behave differently.
+The current image (v3 verification onward) uses:
+
+| Component | Version |
+| --- | --- |
+| Ubuntu | `24.04` |
+| Python | `3.12.3` |
+| os-ken | `5.0.0` |
+| Mininet | `2.3.0` (apt `2.3.0-1.1`) |
+| Open vSwitch | `3.3.9` |
+| iperf | `2.1.9` |
+| iproute2 | `6.1.0` |
+
+The move from Ubuntu 20.04 fixed an iperf 2.0.13 server bug that over-reported received bytes under overload (up to twice what the client sent). TCP clients now write 8 KiB at a time (`-l 8K`), because iperf 2.1 rejects `-b` when one write exceeds a second of the configured rate.
+
+PyPI dependencies, including transitive packages, are pinned in [requirements.txt](requirements.txt). The current Ubuntu 24.04 base image is pinned by digest, while `apt` packages resolve from the Ubuntu repositories available at build time. Other hosts and kernels may behave differently.
 
 ## Policy configuration
 
@@ -110,7 +124,7 @@ chmod +x start_project.sh
 ./start_project.sh
 ```
 
-The container starts Ryu, creates the topology, waits for both switches to connect, prints the expected bottleneck ports, and opens the Mininet CLI.
+The container starts the os-ken controller, creates the topology, waits for both switches to connect, prints the expected bottleneck ports, and opens the Mininet CLI.
 
 The same helper can run the complete experiment and analyzer while mounting `results/` automatically:
 
@@ -171,7 +185,7 @@ mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
 mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s2
 ```
 
-Ryu should log each classification once per switch. The flow dumps should contain priority-100 TCP/5001 and priority-90 TCP/5002 rules matching the ingress port, source and destination MAC addresses, source and destination IPv4 addresses, TCP source port, and TCP destination port. Without QoS, forward actions are `output:3` on `s1` and `output:2` on `s2`. With QoS, the `s1` actions are `set_queue:1,output:3` for TCP/5001 and `set_queue:0,output:3` for TCP/5002; `s2` still only uses `output:2`. A flood action is never stored as a class-specific rule.
+The controller should log each classification once per switch. The flow dumps should contain priority-100 TCP/5001 and priority-90 TCP/5002 rules matching the ingress port, source and destination MAC addresses, source and destination IPv4 addresses, TCP source port, and TCP destination port. Without QoS, forward actions are `output:3` on `s1` and `output:2` on `s2`. With QoS, the `s1` actions are `set_queue:1,output:3` for TCP/5001 and `set_queue:0,output:3` for TCP/5002; `s2` still only uses `output:2`. A flood action is never stored as a class-specific rule.
 
 The classification policy has non-privileged unit tests:
 
@@ -223,7 +237,7 @@ Setup first removes any policy attached to that port, then creates exactly one o
 
 ## Automated A/B experiments
 
-The experiment command recreates the same four-host/two-switch topology for the without-QoS and with-QoS scenarios. It restarts Ryu with the matching policy mode, starts both receiver servers automatically, and launches the TCP/5001 and TCP/5002 clients back-to-back so they run concurrently.
+The experiment command recreates the same four-host/two-switch topology for the without-QoS and with-QoS scenarios. It restarts the controller with the matching policy mode, starts both receiver servers automatically, and launches the TCP/5001 and TCP/5002 clients back-to-back so they run concurrently.
 
 Each class offers the following paced load:
 
@@ -239,7 +253,7 @@ The default is three repetitions of every load in both scenarios, with 10-second
 
 To run UDP, copy the default policy YAML and change `protocol: tcp` to `protocol: udp` for either or both classes. Pass the copy with `experiment --config PATH`; TCP and UDP classes can run together. The runner adds iperf's UDP option to both the receiver and client. Offered load remains configurable through the capacity-scaled light, near-capacity, and congested scenarios, and is explicitly recorded in `offered_mbps`. `received_mbps` aliases the receiver throughput; UDP receiver reports additionally populate `udp_jitter_ms`, `udp_lost_datagrams`, `udp_total_datagrams`, and `udp_loss_pct`.
 
-UDP metrics come only from the receiving host's final CSV report. Client output may include a returned server report, which is excluded from the sender measurement. Missing or malformed UDP fields are blank with validity/error columns; TCP rows mark these fields as not applicable. Loss is iperf's receiver sequence-based estimate, and jitter is its reported interarrival jitter, not RTT. The parser targets the basic iperf 2 CSV layout; other report layouts must be validated before use. UDP loss and jitter plots are deferred to the extended analysis ticket.
+UDP metrics come only from the receiving host's per-second CSV reports inside the measurement window: lost and total datagrams are summed, loss is recomputed from those sums, and jitter is the mean of iperf's per-second running jitter over seconds that received datagrams. A second with no datagrams counts toward the window; a window with none at all is reported as unavailable. Datagrams still queued when the window closes are neither received nor lost, so heavy buffering can show low loss next to a very high RTT. Missing or malformed UDP fields are blank with validity/error columns; TCP rows mark these fields as not applicable. Loss is iperf's receiver sequence-based estimate, and jitter is its reported interarrival jitter, not RTT. The parser targets the basic iperf 2 CSV layout; other report layouts must be validated before use. UDP loss and jitter plots are deferred to the extended analysis ticket.
 
 For privileged verification, mount the edited YAML and results directory into the existing image, rebuild it, and run `experiment --config /app/config/udp.yaml --duration 10 --warmup 2 --repetitions 3 --seed 42`. Inspect each saved receiver CSV against its corresponding experiment row, and inspect `ovs-ofctl -O OpenFlow13 dump-flows s1` and `queue-stats s1` during a static session. Expect `udp`/protocol 17 with the configured destination ports and `set_queue` actions before output; verify received rates, datagram loss, and jitter against raw reports. This check still requires a working privileged Linux Docker/Mininet/OVS environment.
 
@@ -253,9 +267,9 @@ V3 defaults to a separate 2-second warm-up before every measured class pair. Use
 
 The default `--order counterbalanced` alternates the two scenarios across repetitions with a seeded initial order. `--order random --seed 42` reproducibly shuffles each repetition's scenario order. `--order legacy --warmup 0` retains the v2 scenario-grouped sequence. Each scenario session recreates the topology and controller; load order within a session remains light, near-capacity, then congested. Odd repetition counts leave a one-session order imbalance.
 
-Every CSV row includes repetition count, ordering mode and seed, session position, actual warm-up time, measurement end timestamp, the separately timed switch-counter window, serialized effective policy, and available Python/kernel/hostname/container/Mininet/tc/Ryu/OVS/iperf metadata. Container detection records `/.dockerenv` presence, not a Docker image digest or host engine version. A uniquely named policy snapshot and SHA-256 preserve the exact configuration used by both controller and topology. Existing output files are refused. V3 validation rejects missing or duplicate repetitions, non-finite timing, and conflicting run metadata. Counter resets or missing counters abort with diagnostics instead of generating artificial zero deltas.
+Every CSV row includes repetition count, ordering mode and seed, session position, actual warm-up time, measurement end timestamp, the separately timed switch-counter window, serialized effective policy, and available Python/kernel/hostname/container/Mininet/tc/os-ken/OVS/iperf metadata (os-ken in `controller_version`). Container detection records `/.dockerenv` presence, not a Docker image digest or host engine version. A uniquely named policy snapshot and SHA-256 preserve the exact configuration used by both controller and topology. Existing output files are refused. V3 validation rejects missing or duplicate repetitions, non-finite timing, and conflicting run metadata. Counter resets or missing counters abort with diagnostics instead of generating artificial zero deltas.
 
-Every run creates a fresh CSV-reporting iperf server for each traffic class. The configured client duration defines the intended application measurement window. Sender and receiver summaries are accepted only when their endpoint pair, receiver address and port, interval start, and interval duration match that run. The raw summaries are saved beside the experiment CSV.
+Every run creates a fresh CSV-reporting iperf server for each traffic class. The configured client duration defines the intended application measurement window. Clients and servers report every second (`-i 1`). Throughput is the sum of the one-second reports that tile exactly `[0, duration]`, divided by the duration (`measurement_method=iperf2_csv_per_second_fixed_window`). iperf 2.1 keeps a TCP connection open until the bottleneck queue drains, so final summaries can run several seconds past `-t` and end at different times for each class; the fixed window gives every class, sender and receiver the same span. Reports are accepted only when they come from one connection with the expected endpoint pair and receiver address and port, and when they cover the whole window without gaps. The raw reports are saved beside the experiment CSV. Known artifact: in the first iperf 2.1.9 smoke runs, an occasional one-second report carried about two seconds of data (2 of 60 seconds), which raises a window total by up to about 6% above the egress counter.
 
 The three throughput views have different meanings:
 
@@ -343,7 +357,8 @@ The [raw CSV](results/raw/experiment-20261019T082718Z.csv), controller logs, per
 
 ```text
 .
-|-- priority_ryu_controller.py   # Ryu learning/classification application
+|-- priority_ryu_controller.py   # os-ken learning/classification application (file name kept from Ryu)
+|-- osken_manager.py             # controller launcher; os-ken ships no manager command
 |-- ryu_topo.py                  # shared-bottleneck Mininet topology
 |-- policy_config.py             # typed YAML loading and validation
 |-- config/                      # default network and QoS policy
@@ -385,7 +400,7 @@ The source is licensed under the [MIT License](LICENSE). A release tag is delibe
 - `ovs-vsctl` database errors indicate the Open vSwitch service did not initialize; rerun in a fresh container and inspect its startup output.
 - If QoS records exist but `ovs-appctl qos/show s1-eth3` has no queues, another qdisc may own the egress. Use the documented QoS mode, which leaves the inter-switch link available for OVS to own.
 - Mininet's resource-limit warning is common inside Docker Desktop. Treat failed host creation or connectivity as an error, but record the warning when comparing environments.
-- Ryu 4.34 is paired with Eventlet 0.30.2 and Python 3.8 in this image. Changing these versions can reintroduce import/runtime incompatibilities.
+- The image runs os-ken 5.0.0 on Python 3.12 in `/opt/venv` (with system site packages for apt's Mininet). os-ken 5 uses native threads instead of eventlet, so background loops need a stop flag and locks around shared state. Start the controller with `python3 osken_manager.py --ofp-tcp-listen-port=6653 priority_ryu_controller`.
 
 ### Unexpected measurements
 
@@ -396,13 +411,13 @@ The source is licensed under the [MIT License](LICENSE). A release tag is delibe
 
 ## Current forwarding behavior
 
-The Ryu application provides table-miss handling, per-datapath MAC learning, protocol-specific learned forwarding, explicit TCP/5001 and TCP/5002 classes, contextual fallback forwarding, and optional queue selection on the single configured bottleneck egress. Learned ARP, ICMP, or unrelated TCP rules cannot capture either classified traffic flow.
+The os-ken application provides table-miss handling, per-datapath MAC learning, protocol-specific learned forwarding, explicit TCP/5001 and TCP/5002 classes, contextual fallback forwarding, and optional queue selection on the single configured bottleneck egress. Learned ARP, ICMP, or unrelated TCP rules cannot capture either classified traffic flow.
 
 ## Known limitations
 
 - Differentiated QoS is opt-in; the default run has one OVS HTB baseline queue.
 - Flow rule priority is not packet scheduling priority; only the OVS HTB queues perform rate allocation.
-- Python dependencies are pinned, but Ubuntu system packages can change if the upstream Ubuntu 20.04 repositories change.
+- Python dependencies are pinned, but Ubuntu system packages can change if the upstream Ubuntu 24.04 repositories change.
 - Privileged Mininet execution depends on the host kernel and Docker environment.
 - Short smoke runs are useful for integration checks but are too noisy for conclusions; use the default duration and repetitions for collected results.
 - Sender-side TCP throughput can temporarily exceed receiver or measured egress throughput because the measurement boundaries include buffering. V3 retains all three values, uses receiver throughput for delivered traffic, and uses switch egress counters for the capacity check.

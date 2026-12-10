@@ -77,12 +77,47 @@ def cleanup(port):
             ovs("--if-exists", "destroy", "Queue", queue_id)
 
 
+TC_RATE_UNITS = {"bit": 1, "Kbit": 10**3, "Mbit": 10**6, "Gbit": 10**9}
+TC_CLASS_LINE = re.compile(
+    r"^class htb (?P<handle>\S+) (?P<root>root )?.*?"
+    r"rate (?P<rate>\d+)(?P<rate_unit>[KMG]?bit) ceil (?P<ceil>\d+)(?P<ceil_unit>[KMG]?bit)"
+)
+
+
+def parse_tc_classes(class_output):
+    """Parse `tc -j class show`, falling back to text where tc lacks HTB class JSON.
+
+    iproute2 ss200127 (Ubuntu 20.04) ignores -j for HTB classes. Text rates are
+    converted to the bytes-per-second form tc JSON uses.
+    """
+    try:
+        return json.loads(class_output)
+    except ValueError:
+        pass
+    classes = []
+    for line in class_output.splitlines():
+        match = TC_CLASS_LINE.match(line.strip())
+        if match is None:
+            continue
+        classes.append({
+            "handle": match["handle"],
+            "root": match["root"] is not None,
+            "options": {
+                "rate": int(match["rate"]) * TC_RATE_UNITS[match["rate_unit"]] / 8,
+                "ceil": int(match["ceil"]) * TC_RATE_UNITS[match["ceil_unit"]] / 8,
+            },
+        })
+    if not classes:
+        raise RuntimeError("Unparseable tc class output: " + class_output[:200])
+    return classes
+
+
 def verify_kernel(qdisc_output, class_output, capacity, queues):
     """Check Linux HTB rates (tc JSON reports rates in bytes per second)."""
     roots = [item for item in json.loads(qdisc_output) if item.get("root")]
     if len(roots) != 1 or roots[0]["kind"] != "htb":
         raise RuntimeError("Expected exactly one HTB root qdisc")
-    classes = json.loads(class_output)
+    classes = parse_tc_classes(class_output)
     root = next((item for item in classes if item.get("root")), None)
     if root is None:
         # tc versions may describe the root class using parent=1:.

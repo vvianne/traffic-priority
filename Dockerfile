@@ -1,11 +1,12 @@
-FROM ubuntu:20.04
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y \
     python3 \
-    python3-pip \
+    python3-venv \
     mininet \
+    openvswitch-switch \
     iputils-ping \
     iperf \
     net-tools \
@@ -14,11 +15,16 @@ RUN apt-get update && apt-get install -y \
 
 COPY requirements.txt /app/requirements.txt
 
-RUN pip3 install --no-cache-dir -r /app/requirements.txt
+# Ubuntu 24.04 refuses system-wide pip; system site packages keep apt's Mininet and OVS bindings.
+RUN python3 -m venv --system-site-packages /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
 
-RUN pip3 check
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
+RUN pip check
 
 COPY ryu_topo.py /app/ryu_topo.py
+COPY osken_manager.py /app/osken_manager.py
 COPY openflow_utils.py /app/openflow_utils.py
 COPY policy_config.py /app/policy_config.py
 COPY ovs_qos.py /app/ovs_qos.py

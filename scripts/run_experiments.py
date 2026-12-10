@@ -28,7 +28,7 @@ from ovs_qos import verify_flow_actions, queue_policy  # noqa: E402
 from experiment_metrics import (  # noqa: E402
     parse_egress_counters,
     parse_flow_counters,
-    parse_iperf_csv_measurement,
+    parse_iperf_csv_window,
     parse_queue_counters,
 )
 
@@ -97,7 +97,7 @@ CSV_FIELDS = LATENCY_FIELDS + (
     "egress_byte_delta",
     "iperf_version",
     "ovs_version",
-    "ryu_version",
+    "controller_version",
     "controller_log",
 )
 
@@ -223,7 +223,7 @@ def start_servers(receiver, traffic_classes):
     servers = {}
     for class_name, _, port, _, protocol in traffic_classes:
         servers[class_name] = safe_popen(receiver, list(servers.values()),
-            ["iperf", "-s", "-p", str(port), "-y", "C"] + (["-u"] if protocol == "udp" else []),
+            ["iperf", "-s", "-p", str(port), "-y", "C", "-i", "1"] + (["-u"] if protocol == "udp" else []),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -268,6 +268,11 @@ def stop_processes(processes):
             process.wait()
 
 
+# iperf >= 2.1 rejects -b when one write exceeds a second of the rate; 8 KiB allows
+# rates down to ~66 kbps and paces more smoothly than the old 128 KiB default.
+TCP_WRITE_LENGTH = "8K"
+
+
 def run_clients(net, bandwidth, duration, traffic_classes, on_started=None):
     """Start both clients back-to-back and wait for concurrent completion."""
     clients = []
@@ -288,7 +293,9 @@ def run_clients(net, bandwidth, duration, traffic_classes, on_started=None):
                     bandwidth,
                     "-y",
                     "C",
-                ] + (["-u"] if protocol == "udp" else []),
+                    "-i",
+                    "1",
+                ] + (["-u"] if protocol == "udp" else ["-l", TCP_WRITE_LENGTH]),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -319,12 +326,12 @@ def parse_measurement(output, stderr, sender_address, receiver_address, port, du
     """Return a validated measurement or an explicit diagnostic."""
     try:
         return (
-            parse_iperf_csv_measurement(
+            parse_iperf_csv_window(
                 output,
+                duration,
                 expected_addresses=(sender_address, receiver_address),
                 expected_server_address=receiver_address,
                 expected_server_port=port,
-                expected_duration_s=duration,
                 protocol=protocol,
                 role=role,
             ),
@@ -371,10 +378,10 @@ def start_controller(qos_enabled, log_path, policy_config):
     log_file = log_path.open("w", encoding="utf-8")
     process = subprocess.Popen(
         [
-            "ryu-manager",
-            "--ofp-tcp-listen",
-            "6653",
-            str(PROJECT_ROOT / "priority_ryu_controller.py"),
+            sys.executable,
+            str(PROJECT_ROOT / "osken_manager.py"),
+            "--ofp-tcp-listen-port=6653",
+            "priority_ryu_controller",
         ],
         cwd=str(PROJECT_ROOT),
         env=environment,
@@ -385,7 +392,7 @@ def start_controller(qos_enabled, log_path, policy_config):
     time.sleep(1)
     if process.poll() is not None:
         log_file.close()
-        raise RuntimeError(f"Ryu failed to start; inspect {log_path}")
+        raise RuntimeError(f"os-ken controller failed to start; inspect {log_path}")
     return process, log_file
 
 
@@ -603,7 +610,7 @@ def run_scenario(
                                 if sender_measurement is not None
                                 else ""
                             ),
-                            "measurement_method": "iperf2_csv_final_summary",
+                            "measurement_method": "iperf2_csv_per_second_fixed_window",
                             "sender_output": sender_output_name,
                             "receiver_output": receiver_output_name,
                             "duration_s": duration,
@@ -631,7 +638,7 @@ def run_scenario(
                             "egress_byte_delta": egress_bytes,
                             "iperf_version": versions["iperf"],
                             "ovs_version": versions["ovs"],
-                            "ryu_version": versions["ryu"],
+                            "controller_version": versions["controller"],
                             "controller_log": controller_log.name,
                         }
                     row.update(
@@ -743,7 +750,8 @@ def main():
     versions = {
         "iperf": first_line(["iperf", "--version"]),
         "ovs": first_line(["ovs-vsctl", "--version"]),
-        "ryu": first_line(["ryu-manager", "--version"]),
+        "controller": first_line([sys.executable, "-c",
+                                  "import importlib.metadata as m; print('os-ken', m.version('os-ken'))"]),
     }
     seed = arguments.seed if arguments.seed is not None else random.SystemRandom().randrange(2**32)
     environment = dict(versions, python=sys.version, kernel=platform.release(),
